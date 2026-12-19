@@ -11,6 +11,7 @@ Handles:
 
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_USERNAME = "indrajitkumar23541-a11y"
@@ -31,16 +32,23 @@ USER_AGENT = (
 
 
 def probe_url(url: str, timeout: int = 5) -> bool:
-    """Probe whether an endpoint returns HTTP 200."""
+    """Probe whether an endpoint returns HTTP 200 with non-HTML content."""
+    if timeout <= 0:
+        return False
+
     headers = {"User-Agent": USER_AGENT}
     for method in ("HEAD", "GET"):
         try:
             req = urllib.request.Request(url, headers=headers, method=method)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                if resp.status == 200:
-                    return True
+                if resp.status != 200:
+                    return False
+                content_type = resp.headers.get("Content-Type", "").lower()
+                if "text/html" in content_type:
+                    return False
+                return True
         except urllib.error.HTTPError as e:
-            if method == "HEAD" and e.code == 405:
+            if method == "HEAD" and e.code in (400, 403, 405, 501):
                 continue  # Retry with GET
             return False
         except Exception:
@@ -52,8 +60,13 @@ def probe_url(url: str, timeout: int = 5) -> bool:
 
 def find_working_mirror(username: str) -> str | None:
     """Iterate through mirror candidates and return the first active mirror URL."""
+    cleaned_username = username.strip()
+    if not cleaned_username:
+        return None
+
+    encoded_username = urllib.parse.quote(cleaned_username, safe="")
     for host in MIRROR_HOSTS:
-        url = f"{host}/api?username={username}"
+        url = f"{host}/api?username={encoded_username}"
         print(f"Testing mirror: {url} ...")
         if probe_url(url):
             return url

@@ -6,7 +6,7 @@ Includes CLI argument support, Windows-safe file handles, and proper module guar
 
 import sys
 from pathlib import Path
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 
 def trim_dark_borders(im: Image.Image, threshold: int = 15) -> Image.Image:
@@ -19,8 +19,20 @@ def trim_dark_borders(im: Image.Image, threshold: int = 15) -> Image.Image:
     Returns:
         Cropped PIL Image object, or original image if no crop bbox is found.
     """
-    # Convert to grayscale luminance
-    gray = im.convert("L")
+    if not 0 <= threshold <= 255:
+        raise ValueError(f"threshold must be between 0 and 255, got {threshold}")
+    if im.width == 0 or im.height == 0:
+        return im
+
+    # Composite transparent pixels onto black so transparent margins are treated as dark borders.
+    has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+    if has_alpha:
+        rgba = im.convert("RGBA")
+        black_bg = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+        gray = Image.alpha_composite(black_bg, rgba).convert("L")
+    else:
+        gray = im.convert("L")
+
     # Create binary mask where pixels > threshold are white (255), else black (0)
     mask = gray.point(lambda p: 255 if p > threshold else 0)
     bbox = mask.getbbox()
@@ -38,31 +50,40 @@ def main() -> int:
     script_dir = Path(__file__).resolve().parent
 
     # Optional CLI arguments: python crop_black.py [image_path] [threshold] [output_path]
-    image_arg = sys.argv[1] if len(sys.argv) > 1 else "assets/banner2.png"
-    threshold = int(sys.argv[2]) if len(sys.argv) > 2 else 15
+    target_path = Path(sys.argv[1]) if len(sys.argv) > 1 else script_dir / "assets" / "banner2.png"
 
-    target_path = Path(image_arg)
-    if not target_path.is_absolute():
-        target_path = script_dir / target_path
+    threshold = 15
+    if len(sys.argv) > 2:
+        try:
+            threshold = int(sys.argv[2])
+        except ValueError:
+            print(f"Error: threshold must be an integer (0-255), got '{sys.argv[2]}'", file=sys.stderr)
+            return 1
+        if not 0 <= threshold <= 255:
+            print(f"Error: threshold must be between 0 and 255, got {threshold}", file=sys.stderr)
+            return 1
 
     if not target_path.exists():
         print(f"Error: Image file not found: {target_path}", file=sys.stderr)
         return 1
 
     output_path = Path(sys.argv[3]) if len(sys.argv) > 3 else target_path
-    if not output_path.is_absolute():
-        output_path = script_dir / output_path
 
     print(f"Opening image: {target_path}")
-    with Image.open(target_path) as img:
-        img_loaded = img.copy()  # Release file descriptor for safe overwriting
-        print(f"Original size: {img_loaded.size}")
-        print(f"Trimming dark borders (threshold={threshold})...")
-        cropped = trim_dark_borders(img_loaded, threshold=threshold)
-        print(f"Cropped size: {cropped.size}")
+    try:
+        with Image.open(target_path) as img:
+            img_loaded = img.copy()  # Release file descriptor for safe overwriting
+            print(f"Original size: {img_loaded.size}")
+            print(f"Trimming dark borders (threshold={threshold})...")
+            cropped = trim_dark_borders(img_loaded, threshold=threshold)
+            print(f"Cropped size: {cropped.size}")
 
-        cropped.save(output_path)
-        print(f"Image successfully cropped and saved to: {output_path}")
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            cropped.save(output_path)
+            print(f"Image successfully cropped and saved to: {output_path}")
+    except (UnidentifiedImageError, OSError, ValueError) as err:
+        print(f"Error processing image: {err}", file=sys.stderr)
+        return 1
 
     return 0
 
